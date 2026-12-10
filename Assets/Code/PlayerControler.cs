@@ -9,18 +9,63 @@ public class PlayerControler : MonoBehaviour
     public float slowFactor = 0.3f;      // rychlost při držení ← / A
     public Transform groundCheck;        // prázdný potomek těsně pod nohama
     public LayerMask groundLayer;        // vrstva "Ground"
+    public bool waitForStart = true;     // stojí, dokud hráč nezačne (skok / D / →)
+
+    [Header("Otáčení kostky")]
+    public float spinSpeed = 120f;       // stupňů za sekundu ve vzduchu (menší = pomalejší)
+    public float snapSpeed = 600f;       // jak rychle se po dopadu srovná na 90°
 
     Rigidbody2D rb;
     Animator anim;
     SpriteRenderer sr;
+    Transform visual;
+    float visualAngle;
     float h, coyote, jumpBuffer;
     bool grounded;
+    bool started;
 
     void Start()
     {
         rb = GetComponent<Rigidbody2D>();
         anim = GetComponentInChildren<Animator>();
         sr = GetComponentInChildren<SpriteRenderer>();
+
+        // pojistka: když není přiřazený groundCheck, vytvoří se sám
+        if (groundCheck == null)
+        {
+            GameObject gc = new GameObject("GroundCheck");
+            gc.transform.SetParent(transform);
+            gc.transform.localPosition = new Vector3(0, -0.5f, 0);
+            groundCheck = gc.transform;
+        }
+
+        SetupVisual();
+    }
+
+    // Obrázek postavy přesune na potomka, aby se točil jen obrázek, ne hitbox.
+    void SetupVisual()
+    {
+        if (sr == null) return;
+
+        if (sr.gameObject == gameObject)
+        {
+            GameObject v = new GameObject("Visual");
+            v.transform.SetParent(transform, false);
+
+            SpriteRenderer n = v.AddComponent<SpriteRenderer>();
+            n.sprite = sr.sprite;
+            n.color = sr.color;
+            n.sharedMaterial = sr.sharedMaterial;
+            n.sortingLayerID = sr.sortingLayerID;
+            n.sortingOrder = sr.sortingOrder;
+            n.flipX = sr.flipX;
+            n.flipY = sr.flipY;
+
+            sr.enabled = false;
+            sr = n;
+        }
+
+        visual = sr.transform;
     }
 
     // Update is called once per frame
@@ -31,11 +76,29 @@ public class PlayerControler : MonoBehaviour
         Keyboard keyboard = Keyboard.current;
         Gamepad gamepad = Gamepad.current;
 
+        // --- čekání na start ---
+        if (waitForStart && !started)
+        {
+            bool startKey =
+                (keyboard != null && (keyboard.spaceKey.wasPressedThisFrame ||
+                                      keyboard.dKey.wasPressedThisFrame ||
+                                      keyboard.rightArrowKey.wasPressedThisFrame)) ||
+                (gamepad != null && gamepad.buttonSouth.wasPressedThisFrame);
+            if (startKey) started = true;
+        }
+
         // --- pohyb do stran ---
         if (autoRun)
         {
-            bool slow = keyboard != null && (keyboard.leftArrowKey.isPressed || keyboard.aKey.isPressed);
-            h = slow ? slowFactor : 1f;
+            if (waitForStart && !started)
+            {
+                h = 0f;   // čeká na start
+            }
+            else
+            {
+                bool slow = keyboard != null && (keyboard.leftArrowKey.isPressed || keyboard.aKey.isPressed);
+                h = slow ? slowFactor : 1f;
+            }
         }
         else
         {
@@ -64,12 +127,30 @@ public class PlayerControler : MonoBehaviour
             rb.linearVelocity = new Vector2(rb.linearVelocity.x, jumpForce); // ve starší Unity: rb.velocity
             jumpBuffer = 0f;
             coyote = 0f;
-            GameManager.Instance.Play(GameManager.Instance.jumpClip);
+            if (GameManager.Instance != null)
+                GameManager.Instance.Play(GameManager.Instance.jumpClip);
         }
 
         // Předčasné puštění skoku zkrátí výskok.
         if (jumpReleased && rb.linearVelocity.y > 0f)
             rb.linearVelocity = new Vector2(rb.linearVelocity.x, rb.linearVelocity.y * 0.5f);
+
+        // --- otáčení kostky ---
+        if (visual != null)
+        {
+            if (grounded)
+            {
+                // na zemi se srovná na nejbližších 90°
+                float target = Mathf.Round(visualAngle / 90f) * 90f;
+                visualAngle = Mathf.MoveTowards(visualAngle, target, snapSpeed * Time.deltaTime);
+            }
+            else
+            {
+                // ve vzduchu se točí stálou rychlostí (po směru hodinových ručiček)
+                visualAngle -= spinSpeed * Time.deltaTime;
+            }
+            visual.localRotation = Quaternion.Euler(0f, 0f, visualAngle);
+        }
 
         // otočení postavy
         if (h != 0f && sr != null) sr.flipX = h < 0f;
@@ -83,7 +164,8 @@ public class PlayerControler : MonoBehaviour
         }
 
         // pád do propasti
-        if (transform.position.y < -10f) GameManager.Instance.Hit();
+        if (transform.position.y < -10f && GameManager.Instance != null)
+            GameManager.Instance.Hit();
     }
 
     void FixedUpdate()
@@ -92,7 +174,7 @@ public class PlayerControler : MonoBehaviour
     }
 
     public void PlayHurt()
-    {
+    { 
         if (anim != null) anim.SetTrigger("Hurt");
     }
 
